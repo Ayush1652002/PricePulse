@@ -7,12 +7,20 @@ export const redisConnection = redisUrl
       url: redisUrl,
       tls: redisUrl.startsWith("rediss://") ? { rejectUnauthorized: false } : undefined,
       maxRetriesPerRequest: null,
+      enableReadyCheck: false,
+      keepAlive: 30_000,
+      connectTimeout: 10_000,
+      retryStrategy: (times: number) => Math.min(times * 500, 10_000),
     }
   : {
       host: process.env.REDIS_HOST || "127.0.0.1",
       port: Number(process.env.REDIS_PORT) || 6379,
       password: process.env.REDIS_PASSWORD || undefined,
       maxRetriesPerRequest: null,
+      enableReadyCheck: false,
+      keepAlive: 30_000,
+      connectTimeout: 10_000,
+      retryStrategy: (times: number) => Math.min(times * 500, 10_000),
     };
 
 /**
@@ -23,25 +31,29 @@ export async function testRedisConnection(): Promise<boolean> {
   const client = redisUrl
     ? new Redis(redisUrl, {
         tls: redisUrl.startsWith("rediss://") ? { rejectUnauthorized: false } : undefined,
-        connectTimeout: 2000,
+        connectTimeout: 3000,
         maxRetriesPerRequest: 1,
+        enableReadyCheck: false,
         lazyConnect: true,
       })
     : new Redis({
         host: process.env.REDIS_HOST || "127.0.0.1",
         port: Number(process.env.REDIS_PORT) || 6379,
         password: process.env.REDIS_PASSWORD || undefined,
-        connectTimeout: 2000,
+        connectTimeout: 3000,
         maxRetriesPerRequest: 1,
+        enableReadyCheck: false,
         lazyConnect: true,
       });
+
+  client.on("error", () => {});
 
   try {
     await client.connect();
     await client.ping();
     await client.quit();
     return true;
-  } catch (error) {
+  } catch {
     try {
       client.disconnect();
     } catch {}

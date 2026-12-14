@@ -1,9 +1,13 @@
 import { Request, Response } from "express";
 import { z } from "zod";
 import { detectMarketplace, getProductMeta } from "../services/product-meta.service.js";
+import { extractFirstUrl } from "../services/marketplaces/helpers.js";
 
 const schema = z.object({
-  url: z.string().url(),
+  url: z
+    .string()
+    .transform((val) => extractFirstUrl(val))
+    .pipe(z.string().url()),
 });
 
 export async function previewProduct(req: Request, res: Response) {

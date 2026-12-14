@@ -27,13 +27,17 @@ export async function startPriceWorker() {
         }
 
         // Small stagger to prevent burst rate limits on marketplace scrapers
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await new Promise((resolve) => setTimeout(resolve, 500));
 
         return await checkListingPrice(job.data.listingId);
       },
       {
         connection: redisConnection,
-        concurrency: 3,
+        concurrency: 2,
+        lockDuration: 60_000,
+        stalledInterval: 60_000,
+        // Reduce Upstash Redis idle polling from 5ms to 5s to avoid free-tier quota exhaustion & socket drops
+        drainDelay: 5,
       }
     );
 

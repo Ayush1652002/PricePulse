@@ -145,7 +145,9 @@ async function dispatchNotifications(input: DispatchInput) {
   let emailDelivered = false;
   let pushDelivered = false;
 
-  const senderEmail = process.env.SMTP_USER || "alerts@pricepulse.app";
+  const senderEmail =
+    process.env.SMTP_USER || process.env.BREVO_FROM_EMAIL || "alerts@pricepulse.app";
+  const senderName = process.env.BREVO_FROM_NAME || "PricePulse";
   const current = formatPrice(currency, currentPrice);
   const target = formatPrice(currency, targetPrice);
 
@@ -160,7 +162,7 @@ async function dispatchNotifications(input: DispatchInput) {
         },
         signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({
-          sender: { name: "PricePulse", email: senderEmail },
+          sender: { name: senderName, email: senderEmail },
           to: [{ email: userEmail }],
           subject: `Price Alert: ${productTitle}`,
           htmlContent: `

@@ -1,7 +1,20 @@
 import * as cheerio from "cheerio";
 
+export function extractFirstUrl(input: string): string {
+  const trimmed = input.trim();
+  const match = trimmed.match(/https?:\/\/[^\s<>"'\])]+/i);
+  if (match) {
+    return match[0].replace(/[.,;!?)]+$/, "");
+  }
+  return trimmed;
+}
+
 export function isAmazonShortUrl(url: string): boolean {
   return /^https?:\/\/(www\.)?amzn\.(in|to|com|eu)\/d\//i.test(url);
+}
+
+export function isFlipkartShortUrl(url: string): boolean {
+  return /^https?:\/\/(www\.)?(dl\.flipkart\.com|fkrt\.it)\//i.test(url);
 }
 
 export function isShortUrl(url: string): boolean {
@@ -25,10 +38,11 @@ function isAllowedRedirectTarget(url: string): boolean {
 }
 
 export async function resolveShortUrl(url: string): Promise<string> {
-  let finalUrl = url;
+  const cleanInput = extractFirstUrl(url);
+  let finalUrl = cleanInput;
 
   try {
-    const response = await fetch(url, {
+    const response = await fetch(cleanInput, {
       method: "GET",
       redirect: "follow",
       signal: AbortSignal.timeout(SHORT_URL_TIMEOUT_MS),
@@ -37,9 +51,9 @@ export async function resolveShortUrl(url: string): Promise<string> {
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
       },
     });
-    finalUrl = response.url || url;
+    finalUrl = response.url || cleanInput;
   } catch {
-    return url;
+    return cleanInput;
   }
 
   if (!isAllowedRedirectTarget(finalUrl)) {
@@ -76,6 +90,16 @@ export function cleanAmazonUrl(url: string) {
   const parsed = new URL(url);
   const match = parsed.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i);
   return match ? `${parsed.origin}/dp/${match[1]}` : url;
+}
+
+export function cleanFlipkartUrl(url: string) {
+  const parsed = new URL(url);
+  const pid = parsed.searchParams.get("pid");
+  const clean = new URL(`${parsed.origin}${parsed.pathname}`);
+  if (pid) {
+    clean.searchParams.set("pid", pid);
+  }
+  return clean.toString();
 }
 
 export function parsePrice($: cheerio.CheerioAPI): number | null {
@@ -180,6 +204,7 @@ export function parsePrice($: cheerio.CheerioAPI): number | null {
     ".Nx9bqj",
     "._30jeq3._16JgWd",
     "._30jeq3",
+    ".hZ3P6w",
 
     // Croma
     ".cp-price",
@@ -246,7 +271,7 @@ export function parseTitle($: cheerio.CheerioAPI): string | null {
 }
 
 export async function fetchHtml(url: string) {
-  const resolvedUrl = isShortUrl(url) ? await resolveShortUrl(url) : url;
+  const resolvedUrl = isShortUrl(url) ? await resolveShortUrl(url) : extractFirstUrl(url);
 
   // 1. Try Direct Fetch with realistic Browser Headers first (super fast, no rate-limits)
   try {

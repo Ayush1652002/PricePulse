@@ -7,8 +7,37 @@ export const API_URL = isLocal
   ? "http://localhost:3000/api"
   : import.meta.env.VITE_API_URL || "https://pricepulse-4h64.onrender.com/api";
 
+const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+
+async function fetchWithColdStartRetry(
+  input: string,
+  init: RequestInit,
+  maxRetries = 2
+): Promise<Response> {
+  let attempt = 0;
+  while (true) {
+    try {
+      const res = await fetch(input, init);
+      if (RETRYABLE_STATUSES.has(res.status) && attempt < maxRetries) {
+        attempt++;
+        await new Promise((r) => setTimeout(r, 2500 * attempt));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      // Retries when Render returns a 502/503 without CORS headers while waking up
+      if (attempt < maxRetries) {
+        attempt++;
+        await new Promise((r) => setTimeout(r, 2500 * attempt));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
 async function request(url: string, options: RequestInit = {}) {
-  const response = await fetch(`${API_URL}${url}`, {
+  const response = await fetchWithColdStartRetry(`${API_URL}${url}`, {
     ...options,
     credentials: "include",
     headers: {

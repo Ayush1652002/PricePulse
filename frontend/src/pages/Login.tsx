@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { GoogleLogin } from "@react-oauth/google";
-import { login, googleLogin } from "../services/api";
+import { API_URL, login, googleLogin } from "../services/api";
 
 export default function Login() {
   const navigate = useNavigate();
@@ -9,6 +9,12 @@ export default function Login() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+
+  // Wake up Render backend as soon as Login page opens so Google OAuth doesn't hit a cold start
+  useEffect(() => {
+    const baseUrl = API_URL.replace(/\/api\/?$/, "");
+    fetch(`${baseUrl}/`, { mode: "no-cors" }).catch(() => {});
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -44,7 +50,7 @@ export default function Login() {
             Track prices. Buy at the right time.
           </p>
           <div className="mt-3 inline-block bg-violet-950/60 border border-violet-800/60 text-violet-300 text-xs px-3 py-1.5 rounded-lg">
-            ✨ Currently supporting automatic price tracking for Amazon & Flipkart (full & short links). Meesho, Croma & eBay coming soon!
+            ✨ Currently supporting automatic price tracking for Amazon & Flipkart (full & short links).
           </div>
         </div>
 

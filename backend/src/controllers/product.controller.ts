@@ -2,11 +2,15 @@ import { Request, Response } from "express";
 import { z } from "zod";
 import prisma from "../config/prisma.js";
 import { checkTargetPrice } from "../services/alert.service.js";
+import { extractFirstUrl } from "../services/marketplaces/helpers.js";
 
 const listingSchema = z.object({
   marketplace: z.string().min(1),
   externalId: z.string().min(1),
-  url: z.string().url(),
+  url: z
+    .string()
+    .transform((val) => extractFirstUrl(val))
+    .pipe(z.string().url()),
   currentPrice: z.number().positive(),
   currency: z.string().min(1).default("INR"),
 });
@@ -282,7 +286,7 @@ export async function updateTracking(req: Request, res: Response) {
     }
 
     // The new name is saved on THIS user's tracking only (never on the shared Product).
-    const updatedTracking = await prisma.trackedProduct.update({
+    let updatedTracking = await prisma.trackedProduct.update({
       where: { id: tracking.id },
       data: {
         ...(data.title !== undefined ? { customTitle: data.title } : {}),
@@ -295,6 +299,24 @@ export async function updateTracking(req: Request, res: Response) {
       },
       include: trackingInclude,
     });
+
+    // Immediately re-evaluate target price alerts when targetPrice or ACTIVE status changes
+    if (
+      (data.targetPrice !== undefined || data.status === "ACTIVE") &&
+      updatedTracking.status === "ACTIVE"
+    ) {
+      for (const listing of updatedTracking.product.listings) {
+        await checkTargetPrice(listing.id, Number(listing.currentPrice));
+      }
+
+      const refreshed = await prisma.trackedProduct.findUnique({
+        where: { id: tracking.id },
+        include: trackingInclude,
+      });
+      if (refreshed) {
+        updatedTracking = refreshed;
+      }
+    }
 
     return res.status(200).json({
       message: "Tracking updated successfully.",

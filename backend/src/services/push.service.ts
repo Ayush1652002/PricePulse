@@ -1,9 +1,16 @@
 import webpush from "web-push";
 import prisma from "../config/prisma.js";
 
+function normalizeVapidSubject(raw?: string): string {
+  const value = (raw || "").trim();
+  if (!value) return "mailto:alerts@pricepulse.app";
+  if (value.startsWith("mailto:") || value.startsWith("https://")) return value;
+  return `mailto:${value}`;
+}
+
 if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
   webpush.setVapidDetails(
-    process.env.VAPID_SUBJECT || "mailto:alerts@pricepulse.app",
+    normalizeVapidSubject(process.env.VAPID_SUBJECT),
     process.env.VAPID_PUBLIC_KEY,
     process.env.VAPID_PRIVATE_KEY
   );

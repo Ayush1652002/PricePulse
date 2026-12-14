@@ -12,9 +12,19 @@ const KNOWN_PATTERNS = [
   { name: "eBay", domains: ["ebay"] },
 ];
 
+function extractUrlFromText(input: string): string {
+  const trimmed = input.trim();
+  const match = trimmed.match(/https?:\/\/[^\s<>"'\])]+/i);
+  if (match) {
+    return match[0].replace(/[.,;!?)]+$/, "");
+  }
+  return trimmed;
+}
+
 function detectMarketplaceFromUrl(url: string): string {
   try {
-    const hostname = new URL(url).hostname.toLowerCase();
+    const clean = extractUrlFromText(url);
+    const hostname = new URL(clean).hostname.toLowerCase();
     for (const mp of KNOWN_PATTERNS) {
       if (mp.domains.some((d) => hostname.includes(d))) return mp.name;
     }
@@ -53,25 +63,30 @@ export default function AddProduct() {
   }, [url]);
 
   const fetchDetails = async () => {
-    if (!url.trim()) return;
+    const cleanUrl = extractUrlFromText(url);
+    if (!cleanUrl) return;
+    if (cleanUrl !== url) setUrl(cleanUrl);
 
     setFetching(true);
     setPriceFetchFailed(false);
 
     try {
-      const data = await previewProduct(url.trim(), marketplace);
+      const data = await previewProduct(cleanUrl, marketplace);
 
       setExternalId(data.externalId);
       setCurrency(data.currency || "INR");
 
       if (data.marketplace) setMarketplace(data.marketplace);
+      if (data.title && !title.trim()) {
+        setTitle(data.title);
+      }
       if (data.price) {
         setPrice(String(data.price));
         setPriceFetchFailed(false);
       } else {
         setPriceFetchFailed(true);
       }
-    } catch (error) {
+    } catch {
       setPriceFetchFailed(true);
     } finally {
       setFetching(false);
@@ -79,10 +94,11 @@ export default function AddProduct() {
   };
 
   const handleSubmit = async () => {
+    const cleanUrl = extractUrlFromText(url);
     const currentPrice = Number(price);
     const targetPrice = Number(target);
 
-    if (!url.trim()) return alert("Product URL is required.");
+    if (!cleanUrl) return alert("Product URL is required.");
     if (!marketplace) return alert("Select a marketplace.");
 
     if (marketplace === "Other" && !customMarketplace.trim()) {
@@ -113,8 +129,10 @@ export default function AddProduct() {
               marketplace === "Other"
                 ? customMarketplace.trim()
                 : marketplace,
-            externalId,
-            url: url.trim(),
+            externalId:
+              externalId ||
+              `url-${btoa(cleanUrl).replace(/[^a-zA-Z0-9]/g, "").slice(0, 40)}`,
+            url: cleanUrl,
             currentPrice,
             currency,
           },

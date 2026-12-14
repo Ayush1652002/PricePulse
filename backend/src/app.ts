@@ -8,6 +8,7 @@ import notificationRoutes from "./routes/notification.routes.js";
 import { createHash } from "crypto";
 import { apiLimiter } from "./middleware/rateLimit.js";
 import { requireCustomHeader } from "./middleware/csrf.middleware.js";
+import { runPriceChecks } from "./workers/price.scheduler.js";
 
 const app = express();
 
@@ -15,11 +16,67 @@ const app = express();
 // (rate limits would otherwise treat every visitor as the same person).
 app.set("trust proxy", 1);
 
-// Adds standard security headers to every response.
-app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
+// Adds standard security headers while allowing Google Identity popups/iframes to postMessage.
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+    crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
+  })
+);
+
+// Extra allowed websites can be added with CLIENT_URL (comma separated), e.g. a custom domain.
+const extraOrigins = (process.env.CLIENT_URL || "")
+  .split(",")
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+const corsOptions: cors.CorsOptions = {
+  origin: (origin, callback) => {
+    // Allow requests with no origin (e.g. mobile apps, curl, server-to-server)
+    if (!origin) return callback(null, true);
+
+    const normalizedOrigin = origin.replace(/\/+$/, "");
+    const isAllowed =
+      normalizedOrigin === "http://localhost:5174" ||
+      normalizedOrigin === "https://price-pulse-silk.vercel.app" ||
+      /^https:\/\/price-pulse.*\.vercel\.app$/.test(normalizedOrigin) ||
+      extraOrigins.includes(normalizedOrigin);
+
+    if (isAllowed) {
+      return callback(null, true);
+    }
+    return callback(new Error(`CORS blocked for origin: ${origin}`));
+  },
+  credentials: true,
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"],
+};
+
+// Apply CORS before all routes and handle preflight OPTIONS immediately
+app.use(cors(corsOptions));
+app.options("/{*splat}", cors(corsOptions));
 
 // 🟢 Health check for cron-job.org keep-alive
 app.get("/", (_req, res) => res.status(200).json({ status: "ok" }));
+app.get("/health", (_req, res) =>
+  res.status(200).json({ status: "ok", uptime: process.uptime() })
+);
+
+// External cron endpoint (e.g. cron-job.org every 5 min) to keep Render awake AND trigger checks
+app.get("/api/cron/tick", async (req, res) => {
+  const secret = process.env.CRON_SECRET;
+  if (secret && req.query.secret !== secret && req.get("x-cron-secret") !== secret) {
+    return res.status(401).json({ message: "Unauthorized cron tick." });
+  }
+
+  try {
+    const result = await runPriceChecks();
+    return res.status(200).json({ status: "ok", triggered: result ?? "direct" });
+  } catch (error) {
+    console.error("[Cron Tick Error]:", error);
+    return res.status(500).json({ message: "Cron tick failed." });
+  }
+});
 
 // Set EBAY_VERIFICATION_TOKEN in the environment. The old value stays as a fallback so eBay
 // verification keeps working until you have set it; then you can delete the fallback.
@@ -48,33 +105,6 @@ app.post("/api/ebay/notifications", (req, res) => {
   console.log("eBay notification received:", req.body);
   return res.sendStatus(200);
 });
-
-// Extra allowed websites can be added with CLIENT_URL (comma separated), e.g. a custom domain.
-const extraOrigins = (process.env.CLIENT_URL || "")
-  .split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean);
-
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      // Allow requests with no origin (e.g. mobile apps, curl, server-to-server)
-      if (!origin) return callback(null, true);
-
-      const isAllowed =
-        origin === "http://localhost:5174" ||
-        origin === "https://price-pulse-silk.vercel.app" ||
-        /^https:\/\/price-pulse.*\.vercel\.app$/.test(origin) ||
-        extraOrigins.includes(origin);
-
-      if (isAllowed) {
-        return callback(null, true);
-      }
-      return callback(new Error(`CORS blocked for origin: ${origin}`));
-    },
-    credentials: true,
-  })
-);
 
 app.use(express.json());
 app.use(cookieParser());

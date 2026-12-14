@@ -10,8 +10,10 @@ import {
 } from "../queues/price.queue.js";
 import prisma from "../config/prisma.js";
 import { checkListingPrice } from "../services/price.service.js";
+import { startPriceWorker } from "./price.worker.js";
 
 let intervalTimer: NodeJS.Timeout | null = null;
+let watchdogTimer: NodeJS.Timeout | null = null;
 let isBullMQActive = false;
 
 /**
@@ -82,9 +84,12 @@ async function startBullMQScheduler() {
       );
     }
 
-    // Only mark BullMQ as active AFTER registration worked. (It used to be set before, which
-    // made the in-memory fallback refuse to start when registration failed.)
     isBullMQActive = true;
+
+    if (intervalTimer) {
+      clearInterval(intervalTimer);
+      intervalTimer = null;
+    }
 
     console.log(
       `[PricePulse] 🟢 Redis connected! BullMQ Scheduler active (Interval: ${PRICE_CHECK_INTERVAL_MINUTES} min).`
@@ -123,6 +128,35 @@ function startFallbackScheduler() {
 }
 
 /**
+ * Watchdog ensures that if Upstash Redis drops after ~2 hours (or recovers after downtime),
+ * the scheduler automatically fails over or re-attaches without silent stalls.
+ */
+function startSchedulerWatchdog() {
+  if (watchdogTimer) return;
+
+  watchdogTimer = setInterval(async () => {
+    try {
+      const redisAvailable = await testRedisConnection();
+      if (redisAvailable && !isBullMQActive) {
+        console.log("[PricePulse Watchdog] Redis recovered. Re-attaching BullMQ worker & scheduler...");
+        await startPriceWorker();
+        await startBullMQScheduler();
+      } else if (!redisAvailable && isBullMQActive) {
+        console.warn("[PricePulse Watchdog] Redis connection lost. Switching to in-memory fallback...");
+        isBullMQActive = false;
+        startFallbackScheduler();
+      }
+    } catch (err) {
+      console.error("[PricePulse Watchdog Error]:", err);
+    }
+  }, PRICE_CHECK_INTERVAL_MS);
+
+  if (typeof watchdogTimer.unref === "function") {
+    watchdogTimer.unref();
+  }
+}
+
+/**
  * Main Entry Point: Selects BullMQ or In-Memory fallback.
  * Strictly mutually exclusive: never runs both.
  */
@@ -134,6 +168,8 @@ export async function startPriceScheduler() {
   } else {
     startFallbackScheduler();
   }
+
+  startSchedulerWatchdog();
 }
 
 /**

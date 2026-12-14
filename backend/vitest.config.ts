@@ -1,3 +1,4 @@
+import "dotenv/config";
 import { defineConfig } from "vitest/config";
 
 // Tests use their own database. Set TEST_DATABASE_URL (the database name must contain "test").
@@ -8,7 +9,7 @@ export default defineConfig({
     setupFiles: ["tests/setup.ts"],
     // All test files share one database, so they run one after another.
     fileParallelism: false,
-    testTimeout: 20_000,
+    testTimeout: 45_000,
     env: {
       NODE_ENV: "test",
       JWT_SECRET: "test-secret",

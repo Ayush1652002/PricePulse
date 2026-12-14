@@ -1,5 +1,6 @@
 import { Queue } from "bullmq";
 import { redisConnection } from "../config/redis.js";
+import { PRICE_CHECK_INTERVAL_MS } from "../config/scheduler.config.js";
 import prisma from "../config/prisma.js";
 
 export const priceQueue = new Queue("price-check", {
@@ -11,12 +12,18 @@ export const priceQueue = new Queue("price-check", {
       delay: 5000,
     },
     removeOnComplete: {
+      age: 3600,
       count: 100,
     },
     removeOnFail: {
+      age: 86400,
       count: 500,
     },
   },
+});
+
+priceQueue.on("error", (err) => {
+  console.error("[BullMQ Queue Error]:", err.message);
 });
 
 /**
@@ -53,13 +60,18 @@ export async function purgeOldRepeatableJobs() {
   }
 }
 
+function getIntervalBucket(): number {
+  const bucketMs = Math.max(60_000, PRICE_CHECK_INTERVAL_MS);
+  return Math.floor(Date.now() / bucketMs);
+}
+
 export async function addPriceCheckJob(listingId: string) {
-  const minuteBucket = Math.floor(Date.now() / (60 * 1000));
+  const bucket = getIntervalBucket();
   return await priceQueue.add(
     "price-check",
     { listingId },
     {
-      jobId: `price-check-${listingId}-${minuteBucket}`,
+      jobId: `price-check-${listingId}-${bucket}`,
     }
   );
 }
@@ -87,12 +99,12 @@ export async function queueActiveListingsCheck() {
     return 0;
   }
 
-  const minuteBucket = Math.floor(Date.now() / (60 * 1000));
+  const bucket = getIntervalBucket();
   const jobs: any[] = listings.map((listing) => ({
     name: "price-check",
     data: { listingId: listing.id },
     opts: {
-      jobId: `price-check-${listing.id}-${minuteBucket}`,
+      jobId: `price-check-${listing.id}-${bucket}`,
     },
   }));
 

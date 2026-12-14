@@ -410,6 +410,11 @@ export default function Feed() {
   const [actionId, setActionId] = useState<string | null>(null);
   const [history, setHistory] = useState<Record<string, any[]>>({});
   const [historyOpen, setHistoryOpen] = useState<Record<string, boolean>>({});
+  const historyOpenRef = useRef<Record<string, boolean>>({});
+
+  useEffect(() => {
+    historyOpenRef.current = historyOpen;
+  }, [historyOpen]);
 
   const [editProduct, setEditProduct] = useState<Tracking | null>(null);
   const [editTitle, setEditTitle] = useState("");
@@ -425,7 +430,7 @@ export default function Feed() {
 
       // Re-fetch fresh price history for open history tabs
       for (const p of data.products) {
-        if (historyOpen[p.product.id]) {
+        if (historyOpenRef.current[p.product.id]) {
           try {
             const histData = await getPriceHistory(p.product.id);
             setHistory((current) => ({
@@ -451,8 +456,12 @@ export default function Feed() {
       .finally(() => setLoading(false));
 
     // Auto-poll products every 10 seconds & when tab gains focus
-    const interval = setInterval(loadProducts, 10000);
-    const onFocus = () => loadProducts();
+    const interval = setInterval(() => {
+      void loadProducts();
+    }, 10000);
+    const onFocus = () => {
+      void loadProducts();
+    };
     window.addEventListener("focus", onFocus);
 
     return () => {
