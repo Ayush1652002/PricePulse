@@ -37,8 +37,31 @@ function isAllowedRedirectTarget(url: string): boolean {
   }
 }
 
+export function rewriteFlipkartDlUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.hostname.toLowerCase() === "dl.flipkart.com" &&
+      parsed.pathname.startsWith("/dl/")
+    ) {
+      const cleanPath = parsed.pathname.replace(/^\/dl\//, "/");
+      const rewritten = new URL(`https://www.flipkart.com${cleanPath}`);
+      rewritten.search = parsed.search;
+      return rewritten.toString();
+    }
+  } catch {}
+  return url;
+}
+
 export async function resolveShortUrl(url: string): Promise<string> {
   const cleanInput = extractFirstUrl(url);
+
+  // Deterministically rewrite dl.flipkart.com/dl/<slug>/p/<itm> without risking US-IP geo/bot redirect blocks
+  const rewrittenFlipkart = rewriteFlipkartDlUrl(cleanInput);
+  if (rewrittenFlipkart !== cleanInput) {
+    return rewrittenFlipkart;
+  }
+
   let finalUrl = cleanInput;
 
   try {
@@ -48,7 +71,7 @@ export async function resolveShortUrl(url: string): Promise<string> {
       signal: AbortSignal.timeout(SHORT_URL_TIMEOUT_MS),
       headers: {
         "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
       },
     });
     finalUrl = response.url || cleanInput;
@@ -60,7 +83,16 @@ export async function resolveShortUrl(url: string): Promise<string> {
     throw new Error("Short link redirected to an unsupported website.");
   }
 
-  return finalUrl;
+  return rewriteFlipkartDlUrl(finalUrl);
+}
+
+export function isBlockedOrHomepageHtml(html: string): boolean {
+  const lower = html.toLowerCase();
+  if (lower.includes("validatecaptcha")) return true;
+  if (lower.includes("online shopping india | buy mobiles")) return true;
+  if (lower.includes("online shopping site for mobiles, electronics, furniture")) return true;
+  if (lower.includes("are you a human") || lower.includes("captcha-delivery")) return true;
+  return false;
 }
 
 export function getExternalId(url: string, marketplace: string) {
@@ -93,7 +125,8 @@ export function cleanAmazonUrl(url: string) {
 }
 
 export function cleanFlipkartUrl(url: string) {
-  const parsed = new URL(url);
+  const normalized = rewriteFlipkartDlUrl(url);
+  const parsed = new URL(normalized);
   const pid = parsed.searchParams.get("pid");
   const clean = new URL(`${parsed.origin}${parsed.pathname}`);
   if (pid) {
@@ -252,7 +285,12 @@ export function parseTitle($: cheerio.CheerioAPI): string | null {
     $("#productTitle").text().trim() ||
     $("h1").first().text().trim();
 
-  if (metaTitle && !metaTitle.toLowerCase().includes("access denied") && !metaTitle.toLowerCase().includes("error page")) {
+  if (
+    metaTitle &&
+    !metaTitle.toLowerCase().includes("access denied") &&
+    !metaTitle.toLowerCase().includes("error page") &&
+    !metaTitle.toLowerCase().includes("online shopping india | buy mobiles")
+  ) {
     return metaTitle.replace(/\s*\|?\s*eBay$/i, "").trim();
   }
 
@@ -273,13 +311,13 @@ export function parseTitle($: cheerio.CheerioAPI): string | null {
 export async function fetchHtml(url: string) {
   const resolvedUrl = isShortUrl(url) ? await resolveShortUrl(url) : extractFirstUrl(url);
 
-  // 1. Try Direct Fetch with realistic Browser Headers first (super fast, no rate-limits)
+  // 1. Try Direct Fetch with realistic Browser Headers first
   try {
     const directRes = await fetch(resolvedUrl, {
       method: "GET",
       headers: {
         "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
         "Accept":
           "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
         "Accept-Language": "en-IN,en-US;q=0.9,en;q=0.8",
@@ -290,13 +328,13 @@ export async function fetchHtml(url: string) {
 
     if (directRes.ok) {
       const html = await directRes.text();
-      if (html && html.length > 1000 && !html.toLowerCase().includes("validatecaptcha")) {
+      if (html && html.length > 1000 && !isBlockedOrHomepageHtml(html)) {
         return html;
       }
     }
   } catch {}
 
-  // 2. Primary Proxy Fallback (Jina AI)
+  // 2. Primary Proxy Fallback (Jina AI) — bypasses US cloud datacenter geo/bot walls
   try {
     const response = await fetch(`https://r.jina.ai/${resolvedUrl}`, {
       headers: {
@@ -308,20 +346,22 @@ export async function fetchHtml(url: string) {
 
     if (response.ok) {
       const html = await response.text();
-      if (html && html.length > 500) {
+      if (html && html.length > 500 && !isBlockedOrHomepageHtml(html)) {
         return html;
       }
     }
   } catch {}
 
-  // 3. Universal Proxy Fallback (CorsProxy / AllOrigins)
+  // 3. Universal Proxy Fallback (CorsProxy)
   try {
     const corsRes = await fetch(`https://corsproxy.io/?${encodeURIComponent(resolvedUrl)}`, {
       signal: AbortSignal.timeout(PROXY_FETCH_TIMEOUT_MS),
     });
     if (corsRes.ok) {
       const html = await corsRes.text();
-      if (html && html.length > 1000) return html;
+      if (html && html.length > 1000 && !isBlockedOrHomepageHtml(html)) {
+        return html;
+      }
     }
   } catch {}
 

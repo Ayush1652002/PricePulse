@@ -9,6 +9,7 @@ import {
   parsePrice,
   parseTitle,
   resolveShortUrl,
+  rewriteFlipkartDlUrl,
 } from "./helpers.js";
 
 export class FlipkartAdapter implements MarketplaceAdapter {
@@ -25,18 +26,25 @@ export class FlipkartAdapter implements MarketplaceAdapter {
 
   async getProduct(url: string): Promise<ProductData> {
     const inputUrl = extractFirstUrl(url);
-    // Resolve dl.flipkart.com / fkrt.it short links first so pid / itm ID is extracted accurately
-    const resolvedUrl = isFlipkartShortUrl(inputUrl)
-      ? await resolveShortUrl(inputUrl)
-      : inputUrl;
+    const rewrittenUrl = rewriteFlipkartDlUrl(inputUrl);
+    const resolvedUrl =
+      rewrittenUrl !== inputUrl
+        ? rewrittenUrl
+        : isFlipkartShortUrl(inputUrl)
+        ? await resolveShortUrl(inputUrl)
+        : inputUrl;
 
     const cleanUrl = cleanFlipkartUrl(resolvedUrl);
     const $ = cheerio.load(await fetchHtml(cleanUrl));
+    const rawTitle = parseTitle($);
+    const title = rawTitle
+      ? rawTitle.replace(/\s*[-|]\s*Flipkart\.com$/i, "").trim()
+      : null;
 
     return {
       marketplace: "Flipkart",
       externalId: getExternalId(cleanUrl, "Flipkart"),
-      title: parseTitle($),
+      title,
       price: parsePrice($),
       currency: "INR",
     };
