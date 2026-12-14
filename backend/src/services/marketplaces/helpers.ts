@@ -277,15 +277,17 @@ export function parsePrice($: cheerio.CheerioAPI): number | null {
       }
     } catch {}
   }
-
-  // 4. Flipkart & Croma Selectors
+// 4. Flipkart & Croma Selectors
   const otherSelectors = [
-    // Flipkart
+    // Flipkart (Desktop + React Native Web atomic classes)
     ".Nx9bqj._4b5DiR",
     ".Nx9bqj",
     "._30jeq3._16JgWd",
     "._30jeq3",
     ".hZ3P6w",
+    "._1psv1zeko",
+    "._1psv1zekc",
+    "[class*='_1psv1zekc']",
 
     // Croma
     ".cp-price",
@@ -317,6 +319,14 @@ export function parsePrice($: cheerio.CheerioAPI): number | null {
         if (val >= 1 && val < 10_000_000) return val;
       }
     }
+  }
+
+  // 5. Flipkart mweb "Buy at ₹XXX" or standalone rupee price node fallback
+  const bodyText = $clean("body").text();
+  const buyAtMatch = bodyText.match(/Buy at\s*₹\s*([0-9,]+(?:\.\d{1,2})?)/i);
+  if (buyAtMatch?.[1]) {
+    const val = Number(buyAtMatch[1].replace(/,/g, ""));
+    if (val >= 1 && val < 10_000_000) return val;
   }
 
   return null;
