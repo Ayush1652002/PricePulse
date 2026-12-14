@@ -3,6 +3,7 @@ import type { MarketplaceAdapter, ProductData } from "./types.js";
 import {
   cleanFlipkartUrl,
   extractFirstUrl,
+  extractFlipkartFallbackFromUrl,
   fetchHtml,
   getExternalId,
   isFlipkartShortUrl,
@@ -35,18 +36,34 @@ export class FlipkartAdapter implements MarketplaceAdapter {
         : inputUrl;
 
     const cleanUrl = cleanFlipkartUrl(resolvedUrl);
-    const $ = cheerio.load(await fetchHtml(cleanUrl));
-    const rawTitle = parseTitle($);
-    const title = rawTitle
-      ? rawTitle.replace(/\s*[-|]\s*Flipkart\.com$/i, "").trim()
-      : null;
+    const urlFallback = extractFlipkartFallbackFromUrl(resolvedUrl);
 
-    return {
-      marketplace: "Flipkart",
-      externalId: getExternalId(cleanUrl, "Flipkart"),
-      title,
-      price: parsePrice($),
-      currency: "INR",
-    };
+    try {
+      const $ = cheerio.load(await fetchHtml(cleanUrl));
+      const rawTitle = parseTitle($);
+      const title = rawTitle
+        ? rawTitle.replace(/\s*[-|]\s*Flipkart\.com$/i, "").trim()
+        : urlFallback.title;
+      const price = parsePrice($) ?? urlFallback.price;
+
+      return {
+        marketplace: "Flipkart",
+        externalId: getExternalId(cleanUrl, "Flipkart"),
+        title,
+        price,
+        currency: "INR",
+      };
+    } catch (error) {
+      if (urlFallback.title || urlFallback.price !== null) {
+        return {
+          marketplace: "Flipkart",
+          externalId: getExternalId(cleanUrl, "Flipkart"),
+          title: urlFallback.title,
+          price: urlFallback.price,
+          currency: "INR",
+        };
+      }
+      throw error;
+    }
   }
 }

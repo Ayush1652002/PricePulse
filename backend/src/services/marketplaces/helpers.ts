@@ -25,6 +25,7 @@ export function isShortUrl(url: string): boolean {
 const SHORT_URL_TIMEOUT_MS = 8_000;
 const DIRECT_FETCH_TIMEOUT_MS = 10_000;
 const PROXY_FETCH_TIMEOUT_MS = 15_000;
+const SCRAPER_API_TIMEOUT_MS = 25_000;
 
 // A short link may only end up on one of the shops we support.
 const ALLOWED_REDIRECT_HOST = /(^|\.)(amazon\.[a-z.]+|flipkart\.com|croma\.com|ebay\.[a-z.]+)$/i;
@@ -51,6 +52,51 @@ export function rewriteFlipkartDlUrl(url: string): string {
     }
   } catch {}
   return url;
+}
+
+export function extractFlipkartFallbackFromUrl(url: string): {
+  title: string | null;
+  price: number | null;
+} {
+  let title: string | null = null;
+  let price: number | null = null;
+
+  try {
+    const parsed = new URL(rewriteFlipkartDlUrl(url));
+
+    // Extract human-readable product title from /<slug>/p/itm...
+    const slugMatch = parsed.pathname.match(/^\/([^/]+)\/p\/itm/i);
+    if (slugMatch?.[1]) {
+      const words = slugMatch[1]
+        .split("-")
+        .filter(Boolean)
+        .map((w) => {
+          if (/^(5g|4g|gb|tb|ram|rom|led|oled|amoled|uhd|fhd|hd|pro|max|plus|ultra|mini|se|fe)$/i.test(w)) {
+            return w.toUpperCase();
+          }
+          return w.charAt(0).toUpperCase() + w.slice(1);
+        });
+      if (words.length >= 2) {
+        title = words.join(" ");
+      }
+    }
+
+    // Extract displayPrice from base64-encoded ctx query param when present in Flipkart share links
+    const ctxParam = parsed.searchParams.get("ctx");
+    if (ctxParam) {
+      const decoded = Buffer.from(ctxParam, "base64").toString("utf8");
+      const ctxObj = JSON.parse(decoded);
+      const rawDisplayPrice = ctxObj?.displayPrice ?? ctxObj?.price;
+      if (rawDisplayPrice !== undefined && rawDisplayPrice !== null) {
+        const numeric = Number(String(rawDisplayPrice).replace(/[^0-9.]/g, ""));
+        if (Number.isFinite(numeric) && numeric >= 1 && numeric < 10_000_000) {
+          price = numeric;
+        }
+      }
+    }
+  } catch {}
+
+  return { title, price };
 }
 
 export async function resolveShortUrl(url: string): Promise<string> {
@@ -91,6 +137,8 @@ export function isBlockedOrHomepageHtml(html: string): boolean {
   if (lower.includes("validatecaptcha")) return true;
   if (lower.includes("online shopping india | buy mobiles")) return true;
   if (lower.includes("online shopping site for mobiles, electronics, furniture")) return true;
+  if (lower.includes("wow, looks like all of india is here")) return true;
+  if (lower.includes("hang in there, the offers are worth the wait")) return true;
   if (lower.includes("are you a human") || lower.includes("captcha-delivery")) return true;
   return false;
 }
@@ -310,6 +358,7 @@ export function parseTitle($: cheerio.CheerioAPI): string | null {
 
 export async function fetchHtml(url: string) {
   const resolvedUrl = isShortUrl(url) ? await resolveShortUrl(url) : extractFirstUrl(url);
+  const isFlipkart = /(^|\.)flipkart\.com$/i.test(new URL(resolvedUrl).hostname);
 
   // 1. Try Direct Fetch with realistic Browser Headers first
   try {
@@ -334,7 +383,31 @@ export async function fetchHtml(url: string) {
     }
   } catch {}
 
-  // 2. Primary Proxy Fallback (Jina AI) — bypasses US cloud datacenter geo/bot walls
+  // 2. India Geo-Proxy Fallback (ScraperAPI) when SCRAPER_API_KEY is set on Render
+  const scraperApiKey = process.env.SCRAPER_API_KEY?.trim();
+  if (scraperApiKey) {
+    try {
+      const apiUrl = new URL("https://api.scraperapi.com/");
+      apiUrl.searchParams.set("api_key", scraperApiKey);
+      apiUrl.searchParams.set("url", resolvedUrl);
+      if (isFlipkart) {
+        apiUrl.searchParams.set("country_code", "in");
+      }
+
+      const scraperRes = await fetch(apiUrl.toString(), {
+        signal: AbortSignal.timeout(SCRAPER_API_TIMEOUT_MS),
+      });
+
+      if (scraperRes.ok) {
+        const html = await scraperRes.text();
+        if (html && html.length > 1000 && !isBlockedOrHomepageHtml(html)) {
+          return html;
+        }
+      }
+    } catch {}
+  }
+
+  // 3. Jina AI Fallback
   try {
     const response = await fetch(`https://r.jina.ai/${resolvedUrl}`, {
       headers: {
@@ -352,7 +425,7 @@ export async function fetchHtml(url: string) {
     }
   } catch {}
 
-  // 3. Universal Proxy Fallback (CorsProxy)
+  // 4. Universal Proxy Fallback (CorsProxy)
   try {
     const corsRes = await fetch(`https://corsproxy.io/?${encodeURIComponent(resolvedUrl)}`, {
       signal: AbortSignal.timeout(PROXY_FETCH_TIMEOUT_MS),
