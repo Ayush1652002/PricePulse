@@ -358,7 +358,6 @@ export function parseTitle($: cheerio.CheerioAPI): string | null {
 
 export async function fetchHtml(url: string) {
   const resolvedUrl = isShortUrl(url) ? await resolveShortUrl(url) : extractFirstUrl(url);
-  const isFlipkart = /(^|\.)flipkart\.com$/i.test(new URL(resolvedUrl).hostname);
 
   // 1. Try Direct Fetch with realistic Browser Headers first
   try {
@@ -382,17 +381,13 @@ export async function fetchHtml(url: string) {
       }
     }
   } catch {}
-
-  // 2. India Geo-Proxy Fallback (ScraperAPI) when SCRAPER_API_KEY is set on Render
+// 2. Proxy Fallback (ScraperAPI) when SCRAPER_API_KEY is set on Render
   const scraperApiKey = process.env.SCRAPER_API_KEY?.trim();
   if (scraperApiKey) {
     try {
       const apiUrl = new URL("https://api.scraperapi.com/");
       apiUrl.searchParams.set("api_key", scraperApiKey);
       apiUrl.searchParams.set("url", resolvedUrl);
-      if (isFlipkart) {
-        apiUrl.searchParams.set("country_code", "in");
-      }
 
       const scraperRes = await fetch(apiUrl.toString(), {
         signal: AbortSignal.timeout(SCRAPER_API_TIMEOUT_MS),
