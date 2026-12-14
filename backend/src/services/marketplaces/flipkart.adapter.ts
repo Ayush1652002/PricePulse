@@ -1,17 +1,13 @@
-import * as cheerio from "cheerio";
 import type { MarketplaceAdapter, ProductData } from "./types.js";
 import {
   cleanFlipkartUrl,
   extractFirstUrl,
   extractFlipkartFallbackFromUrl,
-  fetchHtml,
+  fetchFlipkartPage,
   getExternalId,
-  isFlipkartShortUrl,
-  parsePrice,
-  parseTitle,
-  resolveShortUrl,
   rewriteFlipkartDlUrl,
 } from "./helpers.js";
+import { parseFlipkartPrice, parseFlipkartTitle } from "./flipkart.parser.js";
 
 export class FlipkartAdapter implements MarketplaceAdapter {
   canHandle(url: string) {
@@ -28,38 +24,32 @@ export class FlipkartAdapter implements MarketplaceAdapter {
   async getProduct(url: string): Promise<ProductData> {
     const inputUrl = extractFirstUrl(url);
     const rewrittenUrl = rewriteFlipkartDlUrl(inputUrl);
-    const resolvedUrl =
-      rewrittenUrl !== inputUrl
-        ? rewrittenUrl
-        : isFlipkartShortUrl(inputUrl)
-        ? await resolveShortUrl(inputUrl)
-        : inputUrl;
 
-    const cleanUrl = cleanFlipkartUrl(resolvedUrl);
-    const urlFallback = extractFlipkartFallbackFromUrl(resolvedUrl);
+    // The slug of a long URL gives a readable title even when the page cannot be fetched.
+    // A price is deliberately NOT taken from the URL: the `ctx` value in share links is the price
+    // at the moment of sharing, and the BullMQ worker would store that stale number as today's price.
+    const slugTitle = extractFlipkartFallbackFromUrl(rewrittenUrl).title;
 
     try {
-      const $ = cheerio.load(await fetchHtml(cleanUrl));
-      const rawTitle = parseTitle($);
-      const title = rawTitle
-        ? rawTitle.replace(/\s*[-|]\s*Flipkart\.com$/i, "").trim()
-        : urlFallback.title;
-      const price = parsePrice($) ?? urlFallback.price;
+      const page = await fetchFlipkartPage(inputUrl);
 
       return {
         marketplace: "Flipkart",
-        externalId: getExternalId(cleanUrl, "Flipkart"),
-        title,
-        price,
+        externalId: getExternalId(page.finalUrl, "Flipkart"),
+        title:
+          parseFlipkartTitle(page.html) ??
+          extractFlipkartFallbackFromUrl(page.finalUrl).title ??
+          slugTitle,
+        price: parseFlipkartPrice(page.html),
         currency: "INR",
       };
     } catch (error) {
-      if (urlFallback.title || urlFallback.price !== null) {
+      if (slugTitle) {
         return {
           marketplace: "Flipkart",
-          externalId: getExternalId(cleanUrl, "Flipkart"),
-          title: urlFallback.title,
-          price: urlFallback.price,
+          externalId: getExternalId(cleanFlipkartUrl(rewrittenUrl), "Flipkart"),
+          title: slugTitle,
+          price: null,
           currency: "INR",
         };
       }

@@ -1,4 +1,9 @@
 import * as cheerio from "cheerio";
+import {
+  extractFlipkartProductUrlFromHtml,
+  isFlipkartBlockedHtml,
+  isFlipkartProductUrl,
+} from "./flipkart.parser.js";
 
 export function extractFirstUrl(input: string): string {
   const trimmed = input.trim();
@@ -99,6 +104,107 @@ export function extractFlipkartFallbackFromUrl(url: string): {
   return { title, price };
 }
 
+const BROWSER_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
+
+const FLIPKART_REDIRECT_HOP_TIMEOUT_MS = 5_000;
+const FLIPKART_MAX_REDIRECT_HOPS = 5;
+const SCRAPER_API_ATTEMPTS = 2;
+
+function getScraperApiKey(): string | undefined {
+  return process.env.SCRAPER_API_KEY?.trim() || undefined;
+}
+
+function isUsableFlipkartHtml(html: string | null | undefined): html is string {
+  return Boolean(html && html.length > 1000 && !isFlipkartBlockedHtml(html));
+}
+
+/**
+ * Fetches a page through ScraperAPI WITHOUT country_code (the free plan rejects it) and without
+ * render=true. Retries once on timeouts, 429 and 5xx. The API key is never logged.
+ */
+async function fetchViaScraperApi(targetUrl: string, apiKey: string): Promise<string | null> {
+  for (let attempt = 1; attempt <= SCRAPER_API_ATTEMPTS; attempt++) {
+    try {
+      const apiUrl = new URL("https://api.scraperapi.com/");
+      apiUrl.searchParams.set("api_key", apiKey);
+      apiUrl.searchParams.set("url", targetUrl);
+
+      const res = await fetch(apiUrl.toString(), {
+        signal: AbortSignal.timeout(SCRAPER_API_TIMEOUT_MS),
+      });
+
+      if (res.ok) return await res.text();
+
+      console.warn(`[Flipkart] ScraperAPI responded ${res.status} (attempt ${attempt}) for ${targetUrl}`);
+      const retryable = res.status === 429 || res.status === 408 || res.status >= 500;
+      if (!retryable) return null;
+    } catch (error) {
+      console.warn(
+        `[Flipkart] ScraperAPI request failed (attempt ${attempt}) for ${targetUrl}:`,
+        error instanceof Error ? error.message : error
+      );
+    }
+    if (attempt < SCRAPER_API_ATTEMPTS) await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
+  return null;
+}
+
+/**
+ * Resolves a Flipkart short link (dl.flipkart.com/s/..., fkrt.it/...) to the long product URL.
+ *
+ * Render's US IP is often answered with HTTP 429 by Akamai, so:
+ *   1. follow the redirect chain by hand (cheap, and works whenever Akamai lets the request through)
+ *   2. otherwise fetch the short link through ScraperAPI and read the canonical product URL out of
+ *      the page it returns. That page IS the product page, so it is handed back to the caller and
+ *      the product does not have to be fetched (and paid for) a second time.
+ * `url` is returned unchanged when the link cannot be resolved.
+ */
+async function resolveFlipkartShortUrl(shortUrl: string): Promise<{ url: string; html?: string }> {
+  let current = shortUrl;
+
+  for (let hop = 0; hop < FLIPKART_MAX_REDIRECT_HOPS; hop++) {
+    let response: Response;
+    try {
+      response = await fetch(current, {
+        method: "GET",
+        redirect: "manual",
+        signal: AbortSignal.timeout(FLIPKART_REDIRECT_HOP_TIMEOUT_MS),
+        headers: { "User-Agent": BROWSER_USER_AGENT, "Accept-Language": "en-IN,en;q=0.9" },
+      });
+    } catch {
+      break;
+    }
+
+    const location = response.headers?.get("location");
+    if (response.status >= 300 && response.status < 400 && location) {
+      let next: string;
+      try {
+        next = rewriteFlipkartDlUrl(new URL(location, current).toString());
+      } catch {
+        break;
+      }
+      // Never keep walking into a site we do not support.
+      if (!isAllowedRedirectTarget(next)) break;
+      if (isFlipkartProductUrl(next)) return { url: next };
+      current = next;
+      continue;
+    }
+    break;
+  }
+
+  const apiKey = getScraperApiKey();
+  if (apiKey) {
+    const html = await fetchViaScraperApi(shortUrl, apiKey);
+    if (isUsableFlipkartHtml(html)) {
+      const canonical = extractFlipkartProductUrlFromHtml(html);
+      return canonical ? { url: canonical, html } : { url: shortUrl, html };
+    }
+  }
+
+  return { url: shortUrl };
+}
+
 export async function resolveShortUrl(url: string): Promise<string> {
   const cleanInput = extractFirstUrl(url);
 
@@ -106,6 +212,11 @@ export async function resolveShortUrl(url: string): Promise<string> {
   const rewrittenFlipkart = rewriteFlipkartDlUrl(cleanInput);
   if (rewrittenFlipkart !== cleanInput) {
     return rewrittenFlipkart;
+  }
+
+  // dl.flipkart.com/s/... and fkrt.it/... need the block-aware resolver above.
+  if (isFlipkartShortUrl(cleanInput)) {
+    return (await resolveFlipkartShortUrl(cleanInput)).url;
   }
 
   let finalUrl = cleanInput;
@@ -130,6 +241,61 @@ export async function resolveShortUrl(url: string): Promise<string> {
   }
 
   return rewriteFlipkartDlUrl(finalUrl);
+}
+
+/**
+ * Fetches a Flipkart product page for ANY supported Flipkart link (long, /dl/, /s/ or fkrt.it).
+ * With SCRAPER_API_KEY set, ScraperAPI is used first because Flipkart answers Render's IP with a
+ * 429 (a direct attempt would only add latency); without a key a direct request is the only option.
+ * Returns the HTML plus the best known long product URL (used for the externalId).
+ */
+export async function fetchFlipkartPage(inputUrl: string): Promise<{ html: string; finalUrl: string }> {
+  let url = rewriteFlipkartDlUrl(extractFirstUrl(inputUrl));
+  let prefetchedHtml: string | undefined;
+
+  if (isFlipkartShortUrl(url)) {
+    const resolved = await resolveFlipkartShortUrl(url);
+    url = resolved.url;
+    prefetchedHtml = resolved.html;
+  }
+
+  const isStillShort = isFlipkartShortUrl(url);
+  const finalUrl = isStillShort ? url : cleanFlipkartUrl(url);
+
+  if (isUsableFlipkartHtml(prefetchedHtml)) {
+    return { html: prefetchedHtml, finalUrl };
+  }
+
+  if (isStillShort) {
+    throw new Error("Could not resolve the Flipkart short link.");
+  }
+
+  const apiKey = getScraperApiKey();
+  if (apiKey) {
+    const html = await fetchViaScraperApi(finalUrl, apiKey);
+    if (isUsableFlipkartHtml(html)) return { html, finalUrl };
+  }
+
+  try {
+    const res = await fetch(finalUrl, {
+      method: "GET",
+      headers: {
+        "User-Agent": BROWSER_USER_AGENT,
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-IN,en-US;q=0.9,en;q=0.8",
+        "Cache-Control": "no-cache",
+      },
+      signal: AbortSignal.timeout(DIRECT_FETCH_TIMEOUT_MS),
+    });
+    if (res.ok) {
+      const html = await res.text();
+      if (isUsableFlipkartHtml(html)) return { html, finalUrl };
+    }
+  } catch {
+    // fall through to the error below
+  }
+
+  throw new Error("Unable to fetch Flipkart product page.");
 }
 
 export function isBlockedOrHomepageHtml(html: string): boolean {
