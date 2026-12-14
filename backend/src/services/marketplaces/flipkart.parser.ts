@@ -60,7 +60,10 @@ function parseExactPrice(text: string): number | null {
  * product page that merely mentions them in a meta description is not thrown away.
  */
 export function isFlipkartBlockedHtml(html: string): boolean {
-  const lower = html.toLowerCase();
+  // Scripts/styles are ignored: a real product page's JS bundle can mention "validatecaptcha" etc.
+  const lower = html
+    .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " ")
+    .toLowerCase();
 
   if (lower.includes("wow, looks like all of india is here")) return true;
   if (lower.includes("hang in there, the offers are worth the wait")) return true;

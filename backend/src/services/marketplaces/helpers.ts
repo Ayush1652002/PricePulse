@@ -1,5 +1,6 @@
 import * as cheerio from "cheerio";
 import {
+  parseFlipkartPrice,
   extractFlipkartProductUrlFromHtml,
   isFlipkartBlockedHtml,
   isFlipkartProductUrl,
@@ -116,7 +117,20 @@ function getScraperApiKey(): string | undefined {
 }
 
 function isUsableFlipkartHtml(html: string | null | undefined): html is string {
-  return Boolean(html && html.length > 1000 && !isFlipkartBlockedHtml(html));
+  if (!html || html.length <= 1000) {
+    if (html !== undefined && html !== null) console.warn(`[Flipkart] page too short (${html.length} chars)`);
+    return false;
+  }
+  // A page we can read a price from is a product page, whatever else its scripts mention.
+  if (parseFlipkartPrice(html) !== null) return true;
+  const blocked = isFlipkartBlockedHtml(html);
+  if (blocked) {
+    console.warn("[Flipkart] page rejected as blocked", {
+      length: html.length,
+      title: html.match(/<title[^>]*>([^<]*)/i)?.[1]?.slice(0, 120),
+    });
+  }
+  return !blocked;
 }
 
 /**
