@@ -32,6 +32,16 @@ export class FlipkartAdapter implements MarketplaceAdapter {
 
     try {
       const page = await fetchFlipkartPage(inputUrl);
+      const parsedPrice = parseFlipkartPrice(page.html);
+      if (parsedPrice === null) {
+        const text = page.html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+        console.warn("[Flipkart] price not found", {
+          finalUrl: page.finalUrl,
+          htmlLength: page.html.length,
+          title: page.html.match(/<title[^>]*>([^<]*)/i)?.[1]?.slice(0, 120),
+          rupeeSnippets: (text.match(/.{0,40}₹\s*[\d,]+.{0,25}/g) ?? []).slice(0, 8),
+        });
+      }
 
       return {
         marketplace: "Flipkart",
@@ -40,10 +50,11 @@ export class FlipkartAdapter implements MarketplaceAdapter {
           parseFlipkartTitle(page.html) ??
           extractFlipkartFallbackFromUrl(page.finalUrl).title ??
           slugTitle,
-        price: parseFlipkartPrice(page.html),
+        price: parsedPrice,
         currency: "INR",
       };
     } catch (error) {
+      console.warn("[Flipkart] fetch failed:", error instanceof Error ? error.message : error);
       if (slugTitle) {
         return {
           marketplace: "Flipkart",
