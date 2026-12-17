@@ -6,13 +6,10 @@ const MAX_ATTEMPTS = 5;
 const RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds
 const MAX_RESENDS = 3;
 
-// crypto.randomInt is a secure random generator (Math.random is not meant for secrets).
 function generateOtp(): string {
   return String(crypto.randomInt(100000, 1000000));
 }
 
-// HMAC = a hash mixed with a secret key. A plain hash of a 6-digit code can be cracked
-// instantly if the table leaks; without the secret key the HMAC cannot be re-computed.
 function hashOtp(otp: string): string {
   const secret = process.env.OTP_SECRET || process.env.JWT_SECRET;
   if (!secret) throw new Error("JWT_SECRET (or OTP_SECRET) must be set.");
@@ -29,56 +26,82 @@ function secondsLeft(sinceMs: number): number {
   return Math.ceil((RESEND_COOLDOWN_MS - sinceMs) / 1000);
 }
 
+// Shared helper to avoid duplicating cooldown & max-resend checks
+function checkResendLimits(record: { lastResentAt: Date | null; createdAt: Date; resendCount: number }, now: number) {
+  const lastSent = (record.lastResentAt ?? record.createdAt).getTime();
+  if (now - lastSent < RESEND_COOLDOWN_MS) {
+    return { allowed: false, message: `Please wait ${secondsLeft(now - lastSent)} seconds before requesting a new code.` };
+  }
+  if (record.resendCount >= MAX_RESENDS) {
+    return { allowed: false, message: "Too many code requests. Please try again in a few minutes." };
+  }
+  return { allowed: true };
+}
+
+export async function sendOtpEmail(email: string, otp: string) {
+  const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+    method: "POST",
+    headers: {
+      "api-key": process.env.BREVO_API_KEY!,
+      "Content-Type": "application/json",
+    },
+    signal: AbortSignal.timeout(10_000),
+    body: JSON.stringify({
+      sender: {
+        name: process.env.BREVO_FROM_NAME || "PricePulse",
+        email: process.env.BREVO_FROM_EMAIL || "noreply@pricepulse.app",
+      },
+      to: [{ email }],
+      subject: "Your PricePulse OTP Code",
+      htmlContent: `
+        <div style="font-family: sans-serif; max-width: 480px; margin: auto; padding: 24px; background: #0f172a; color: #f8fafc; border-radius: 12px;">
+          <h2 style="color: #7c3aed; margin-bottom: 8px;">PricePulse</h2>
+          <p style="color: #94a3b8;">Your verification code is:</p>
+          <div style="font-size: 36px; font-weight: bold; letter-spacing: 8px; color: #7c3aed; margin: 16px 0;">
+            ${otp}
+          </div>
+          <p style="color: #94a3b8; font-size: 14px;">This code expires in <strong>10 minutes</strong>. Do not share it with anyone.</p>
+        </div>
+      `,
+    }),
+  });
+
+  if (!res.ok) {
+    console.error("Brevo OTP email error:", await res.text());
+    throw new Error("Failed to send OTP email.");
+  }
+}
+
 export async function createOtpVerification(
   email: string,
   hashedPassword: string
 ): Promise<{ success: true; otp: string } | { success: false; message: string }> {
   const existing = await prisma.otpVerification.findUnique({ where: { email } });
   const now = Date.now();
+  const stillPending = existing !== null && existing.expiresAt.getTime() > now;
 
-  // A pending, not-yet-expired registration: the same cooldown and resend limit as
-  // "resend code" apply. This stops people calling /register again and again to get
-  // fresh OTP guesses or to spam an email address.
-  if (existing && existing.expiresAt.getTime() > now) {
-    const lastSent = (existing.lastResentAt ?? existing.createdAt).getTime();
-
-    if (now - lastSent < RESEND_COOLDOWN_MS) {
-      return {
-        success: false,
-        message: `Please wait ${secondsLeft(now - lastSent)} seconds before requesting a new code.`,
-      };
-    }
-
-    if (existing.resendCount >= MAX_RESENDS) {
-      return {
-        success: false,
-        message: "Too many code requests. Please try again in a few minutes.",
-      };
-    }
+  if (stillPending) {
+    const limitCheck = checkResendLimits(existing, now);
+    if (!limitCheck.allowed) return { success: false, message: limitCheck.message! };
   }
 
   const otp = generateOtp();
-  const hashedOtp = hashOtp(otp);
-  const expiresAt = new Date(now + OTP_EXPIRY_MS);
-  const stillPending = existing !== null && existing.expiresAt.getTime() > now;
-
   await prisma.otpVerification.upsert({
     where: { email },
     create: {
       email,
-      hashedOtp,
+      hashedOtp: hashOtp(otp),
       hashedPassword,
-      expiresAt,
+      expiresAt: new Date(now + OTP_EXPIRY_MS),
       attempts: 0,
       resendCount: 0,
       lastResentAt: new Date(now),
     },
     update: {
-      hashedOtp,
+      hashedOtp: hashOtp(otp),
       hashedPassword,
-      expiresAt,
+      expiresAt: new Date(now + OTP_EXPIRY_MS),
       attempts: 0,
-      // Keep counting while the same registration is still pending, start fresh once it expired.
       resendCount: stillPending ? { increment: 1 } : 0,
       lastResentAt: new Date(now),
     },
@@ -92,40 +115,26 @@ export async function verifyOtp(
   otp: string
 ): Promise<{ success: boolean; message: string; hashedPassword?: string }> {
   const record = await prisma.otpVerification.findUnique({ where: { email } });
-
-  if (!record) {
-    return { success: false, message: "No OTP found for this email. Please register again." };
-  }
+  if (!record) return { success: false, message: "No OTP found for this email. Please register again." };
 
   if (new Date() > record.expiresAt) {
     await prisma.otpVerification.delete({ where: { email } });
     return { success: false, message: "OTP has expired. Please register again." };
   }
 
-  // Count this guess first, in ONE database step (atomic). If two requests arrive at the same
-  // time they cannot both slip under the limit. Nothing is deleted at the limit: the record
-  // stays locked until it expires or a new code is issued, so deleting cannot be used to reset it.
   const counted = await prisma.otpVerification.updateMany({
     where: { email, attempts: { lt: MAX_ATTEMPTS } },
     data: { attempts: { increment: 1 } },
   });
-
   if (counted.count === 0) {
-    return {
-      success: false,
-      message: "Too many incorrect attempts. Please wait for a new code or try again later.",
-    };
+    return { success: false, message: "Too many incorrect attempts. Please wait for a new code or try again later." };
   }
 
   if (!sameHash(hashOtp(otp), record.hashedOtp)) {
     const remaining = Math.max(MAX_ATTEMPTS - record.attempts - 1, 0);
-    return {
-      success: false,
-      message: `Incorrect OTP. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.`,
-    };
+    return { success: false, message: `Incorrect OTP. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.` };
   }
 
-  // OTP is valid — delete the record and return hashedPassword
   await prisma.otpVerification.delete({ where: { email } });
   return { success: true, message: "OTP verified.", hashedPassword: record.hashedPassword };
 }
@@ -134,30 +143,17 @@ export async function resendOtp(
   email: string
 ): Promise<{ success: boolean; message: string; otp?: string }> {
   const record = await prisma.otpVerification.findUnique({ where: { email } });
-
-  if (!record) {
-    return { success: false, message: "No pending registration found. Please register again." };
-  }
+  if (!record) return { success: false, message: "No pending registration found. Please register again." };
 
   if (new Date() > record.expiresAt) {
     await prisma.otpVerification.delete({ where: { email } });
     return { success: false, message: "OTP session expired. Please register again." };
   }
 
-  // Enforce 60-second cooldown between codes
-  const lastSent = (record.lastResentAt ?? record.createdAt).getTime();
-  const elapsed = Date.now() - lastSent;
-  if (elapsed < RESEND_COOLDOWN_MS) {
-    return { success: false, message: `Please wait ${secondsLeft(elapsed)} seconds before resending.` };
-  }
-
-  // Enforce max resends per registration
-  if (record.resendCount >= MAX_RESENDS) {
-    return { success: false, message: "Too many resend requests. Please register again after some time." };
-  }
+  const limitCheck = checkResendLimits(record, Date.now());
+  if (!limitCheck.allowed) return { success: false, message: limitCheck.message! };
 
   const otp = generateOtp();
-
   await prisma.otpVerification.update({
     where: { email },
     data: {
