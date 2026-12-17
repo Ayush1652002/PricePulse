@@ -34,7 +34,7 @@ const PROXY_FETCH_TIMEOUT_MS = 15_000;
 const SCRAPER_API_TIMEOUT_MS = 25_000;
 
 // A short link may only end up on one of the shops we support.
-const ALLOWED_REDIRECT_HOST = /(^|\.)(amazon\.[a-z.]+|flipkart\.com|croma\.com|ebay\.[a-z.]+)$/i;
+const ALLOWED_REDIRECT_HOST = /(^|\.)(amazon\.[a-z.]+|flipkart\.com)$/i;
 
 function isAllowedRedirectTarget(url: string): boolean {
   try {
@@ -241,8 +241,7 @@ export async function resolveShortUrl(url: string): Promise<string> {
       redirect: "follow",
       signal: AbortSignal.timeout(SHORT_URL_TIMEOUT_MS),
       headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+        "User-Agent": BROWSER_USER_AGENT,
       },
     });
     finalUrl = response.url || cleanInput;
@@ -338,11 +337,6 @@ export function getExternalId(url: string, marketplace: string) {
     if (match) return match[1];
   }
 
-  if (marketplace === "eBay") {
-    const match = parsed.pathname.match(/\/(?:itm|p)\/(\d+)/i);
-    if (match) return match[1];
-  }
-
   return `url-${Buffer.from(parsed.toString()).toString("base64url").slice(0, 40)}`;
 }
 
@@ -402,29 +396,6 @@ export function parsePrice($: cheerio.CheerioAPI): number | null {
     }
   }
 
-  // 2. eBay Specific Price Selectors
-  const ebaySelectors = [
-    "[data-testid='x-price-primary'] .ux-textspans",
-    "[data-testid='x-price-primary']",
-    ".x-price-primary .ux-textspans",
-    ".x-price-primary",
-    "#prcIsum",
-    "#mm-saleDscrPrc",
-    ".x-bin-price__content",
-  ];
-
-  for (const selector of ebaySelectors) {
-    const element = $clean(selector).first();
-    if (!element.length) continue;
-
-    const text = element.attr("content") ?? element.attr("value") ?? element.text();
-    const match = text.replace(/,/g, "").match(/(\d+(?:\.\d{1,2})?)/);
-
-    if (match) {
-      const val = Number(match[1]);
-      if (val >= 1 && val < 10_000_000) return val;
-    }
-  }
 
   // 3. Strict JSON-LD — typed Product/Offer objects
   const jsonLdScripts = $clean('script[type="application/ld+json"]');
@@ -469,15 +440,6 @@ export function parsePrice($: cheerio.CheerioAPI): number | null {
     "._1psv1zekc",
     "[class*='_1psv1zekc']",
 
-    // Croma
-    ".cp-price",
-    "#pdp-price",
-    ".pdp-price",
-    "[class*='pdp-price']",
-    ".pdp-price .amount",
-    ".new-price .amount",
-    ".main-price",
-    ".amount",
 
     // Universal fallbacks
     '[itemprop="price"]',
@@ -513,9 +475,6 @@ export function parsePrice($: cheerio.CheerioAPI): number | null {
 }
 
 export function parseTitle($: cheerio.CheerioAPI): string | null {
-  const ebayTitle = $("[data-testid='x-item-title'] .ux-textspans, .x-item-title").first().text().trim();
-  if (ebayTitle) return ebayTitle;
-
   const metaTitle =
     $('meta[property="og:title"]').attr("content") ||
     $('meta[name="title"]').attr("content") ||
@@ -529,7 +488,7 @@ export function parseTitle($: cheerio.CheerioAPI): string | null {
     !metaTitle.toLowerCase().includes("error page") &&
     !metaTitle.toLowerCase().includes("online shopping india | buy mobiles")
   ) {
-    return metaTitle.replace(/\s*\|?\s*eBay$/i, "").trim();
+    return metaTitle.trim();
   }
 
   const jsonLdScripts = $('script[type="application/ld+json"]');
@@ -554,8 +513,7 @@ export async function fetchHtml(url: string) {
     const directRes = await fetch(resolvedUrl, {
       method: "GET",
       headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+        "User-Agent": BROWSER_USER_AGENT,
         "Accept":
           "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
         "Accept-Language": "en-IN,en-US;q=0.9,en;q=0.8",

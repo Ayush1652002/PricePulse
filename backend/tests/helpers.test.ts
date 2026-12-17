@@ -45,10 +45,6 @@ describe("URL helpers", () => {
     expect(getExternalId("https://www.flipkart.com/x/p/itm123abc?pid=MOBXYZ", "Flipkart")).toBe("MOBXYZ");
   });
 
-  it("getExternalId finds the eBay item number", () => {
-    expect(getExternalId("https://www.ebay.com/itm/123456789012", "eBay")).toBe("123456789012");
-  });
-
   it("cleanAmazonUrl removes tracking text from the link", () => {
     expect(cleanAmazonUrl("https://www.amazon.in/Name/dp/B0ABCDE123/ref=sr_1_1?crid=1")).toBe("https://www.amazon.in/dp/B0ABCDE123");
   });
